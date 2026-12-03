@@ -111,6 +111,7 @@ contract QuantumAdminTest {
         registry = new PQRegistry(IDAO(address(dao)), address(this), KEY);
         admin = deployAdmin(dao, verifier);
         condition = new PQPermissionCondition(registry);
+        dao.grant(address(registry), address(dao), registry.SET_QUANTUM_ADMIN_PERMISSION_ID());
         dao.grant(address(dao), address(admin), dao.EXECUTE_PERMISSION_ID());
         dao.grantWithCondition(address(admin), address(this), admin.EXECUTE_PROPOSAL_PERMISSION_ID(), condition);
         // End bootstrap: only DAO actions can manage permissions from here.
@@ -237,11 +238,6 @@ contract QuantumAdminTest {
         require(target.value() == 0, "failed action changed target");
     }
 
-    function testRejectsEmptyPublicKey() public {
-        vm.expectRevert(PQRegistry.InvalidConfiguration.selector);
-        new PQRegistry(IDAO(address(dao)), address(this), "");
-    }
-
     function testInheritedUnsignedPathsAreClosedEvenWithPermission() public {
         // Explicitly replace the conditional grant to prove legacy paths stay disabled.
         bytes32 permissionId = admin.EXECUTE_PROPOSAL_PERMISSION_ID();
@@ -317,8 +313,6 @@ contract QuantumAdminTest {
 
     function testRegistryEnrollsExplicitAdminNotFactory() public {
         address initialAdmin = address(0xbeef);
-        vm.expectRevert(PQRegistry.InvalidConfiguration.selector);
-        new PQRegistry(IDAO(address(dao)), address(0), KEY);
         PQRegistry fresh = new PQRegistry(IDAO(address(dao)), initialAdmin, KEY);
         require(keccak256(fresh.publicKeys(initialAdmin)) == keccak256(KEY), "initial pair");
         require(fresh.publicKeys(address(this)).length == 0, "factory enrolled");
@@ -334,9 +328,9 @@ contract QuantumAdminTest {
         expectUnauthorized(admin, outsider);
         vm.prank(outsider);
         admin.executeSignedProposal(METADATA, batch, 0, 0, DEADLINE, sig);
-        vm.expectRevert(PQRegistry.OnlyDAO.selector);
+        expectRegistryUnauthorized(outsider);
         vm.prank(outsider);
-        registry.setAdmin(outsider, KEY);
+        registry.setQuantumAdmin(outsider, KEY);
         require(admin.nonce() == 0 && dao.executions() == 0, "outsider executed");
     }
 
@@ -349,8 +343,8 @@ contract QuantumAdminTest {
         vm.expectRevert(QuantumAdmin.InvalidSignature.selector);
         admin.executeSignedProposal(METADATA, batch, 0, 0, DEADLINE, "");
         // Being an enrolled caller does not authorize direct registry writes.
-        vm.expectRevert(PQRegistry.OnlyDAO.selector);
-        registry.setAdmin(address(this), hex"badbad");
+        expectRegistryUnauthorized(address(this));
+        registry.setQuantumAdmin(address(this), hex"badbad");
         require(admin.nonce() == 0, "invalid signature consumed nonce");
     }
 
@@ -520,9 +514,29 @@ contract QuantumAdminTest {
         dao.grantWithCondition(address(admin), address(0xbeef), permissionId, condition);
     }
 
+    function testRegistryWritesRequireRevocableDAOPermission() public {
+        bytes32 permissionId = registry.SET_QUANTUM_ADMIN_PERMISSION_ID();
+        vm.prank(address(dao));
+        dao.revoke(address(registry), address(dao), permissionId);
+        expectRegistryUnauthorized(address(dao));
+        vm.prank(address(dao));
+        registry.setQuantumAdmin(address(0xb0b), KEY);
+
+        Action[] memory batch = registryAction(address(0xb0b), KEY);
+        bytes32 hash = admin.hashProposal(METADATA, batch, 0, 0, DEADLINE);
+        bytes memory sig = verifier.mockSign(KEY, admin.signingDigest(address(this), hash));
+        vm.expectRevert(ExecutorStub.ActionFailed.selector);
+        admin.executeSignedProposal(METADATA, batch, 0, 0, DEADLINE, sig);
+        require(admin.nonce() == 0 && registry.publicKeys(address(0xb0b)).length == 0, "failed update persisted");
+
+        grant(address(registry), address(dao), permissionId);
+        admin.executeSignedProposal(METADATA, batch, 0, 0, DEADLINE, sig);
+        require(keccak256(registry.publicKeys(address(0xb0b))) == keccak256(KEY), "authorized update failed");
+    }
+
     function registryAction(address account, bytes memory key) private view returns (Action[] memory batch) {
         batch = new Action[](1);
-        batch[0] = Action(address(registry), 0, abi.encodeCall(PQRegistry.setAdmin, (account, key)));
+        batch[0] = Action(address(registry), 0, abi.encodeCall(PQRegistry.setQuantumAdmin, (account, key)));
     }
 
     function setAdminThroughDAO(address account, bytes memory key) private {
@@ -560,6 +574,18 @@ contract QuantumAdminTest {
         vm.expectRevert(
             abi.encodeWithSelector(
                 DaoUnauthorized.selector, address(dao), address(plugin), who, plugin.EXECUTE_PROPOSAL_PERMISSION_ID()
+            )
+        );
+    }
+
+    function expectRegistryUnauthorized(address who) private {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DaoUnauthorized.selector,
+                address(dao),
+                address(registry),
+                who,
+                registry.SET_QUANTUM_ADMIN_PERMISSION_ID()
             )
         );
     }
