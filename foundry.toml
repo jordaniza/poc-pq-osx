@@ -1,0 +1,22 @@
+[profile.default]
+src = "contracts"
+test = "test"
+out = "out"
+libs = []
+# Reuse existing local Solidity checkouts; no package installation is needed.
+auto_detect_remappings = false
+allow_paths = ["../ve-governance/lib"]
+remappings = [
+    "@aragon/osx/=../ve-governance/lib/osx/packages/contracts/src/",
+    "@aragon/osx-commons-contracts/src/=../ve-governance/lib/osx-commons/contracts/src/",
+    "@openzeppelin/contracts/=../ve-governance/lib/openzeppelin-contracts/contracts/",
+    "@openzeppelin/contracts-upgradeable/=../ve-governance/lib/openzeppelin-contracts-upgradeable/contracts/",
+]
+solc = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+
+[fmt]
+# Preserve upstream formatting so the base refactor is easy to diff.
+ignore = ["contracts/Admin.sol"]
